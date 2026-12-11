@@ -1,0 +1,45 @@
+services:
+  s3:
+    image: docker.io/chrislusf/seaweedfs:latest
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "8333:8333"
+    volumes:
+      - s3_data:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro,Z
+
+  builder:
+    build: .
+    image: localhost/exav-builder:dev
+    environment:
+      S3_ENDPOINT: http://s3:8333
+      S3_BUCKET: exavdb
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: adminadmin
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - clamav_db:/var/lib/clamav
+
+  exav:
+    image: ghcr.io/sylvinus/exav:0.0.3
+    environment:
+      EXAV_LISTEN: clamd://0.0.0.0:3310
+      EXAV_DB_URL: http://s3:8333/exavdb/exav-v0.0.3.exavdb
+      EXAV_UPDATE_INTERVAL_SECS: "60"
+    ports:
+      - "3311:3310"
+    volumes:
+      - exav_db:/var/lib/exav
+
+  tester:
+    profiles: ["test"]
+    image: docker.io/library/debian:bookworm-slim
+    entrypoint: >
+      sh -c "apt-get update -qq && apt-get install -qq -y clamdscan >/dev/null && sh /test.sh"
+    volumes:
+      - ./test.sh:/test.sh:ro,Z
+
+volumes:
+  s3_data:
+  clamav_db:
+  exav_db:
