@@ -1,30 +1,28 @@
+# Test local : builder ─écrit─▶ volume ◀─lit (ro)─ nginx ◀─ exav
+#   podman compose up -d exavdb
+#   podman compose run --rm builder
+#   podman compose up -d exav
+#   podman compose --profile test run --rm tester
 services:
-  s3:
-    image: docker.io/chrislusf/seaweedfs:latest
-    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+  exavdb:
+    image: docker.io/nginxinc/nginx-unprivileged:stable
     ports:
-      - "8333:8333"
+      - "8080:8080"
     volumes:
-      - s3_data:/data
-      - ./s3.json:/etc/seaweedfs/s3.json:ro,Z
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro,Z
+      - exavdb_data:/srv:ro          # lecture seule
 
   builder:
     build: .
     image: localhost/exav-builder:dev
-    environment:
-      S3_ENDPOINT: http://s3:8333
-      S3_BUCKET: exavdb
-      AWS_ACCESS_KEY_ID: admin
-      AWS_SECRET_ACCESS_KEY: adminadmin
-      AWS_DEFAULT_REGION: us-east-1
     volumes:
-      - clamav_db:/var/lib/clamav
+      - exavdb_data:/srv             # lecture-écriture
 
   exav:
     image: ghcr.io/sylvinus/exav:0.0.3
     environment:
       EXAV_LISTEN: clamd://0.0.0.0:3310
-      EXAV_DB_URL: http://s3:8333/exavdb/exav-v0.0.3.exavdb
+      EXAV_DB_URL: http://exavdb:8080/exav-v0.0.3.exavdb
       EXAV_UPDATE_INTERVAL_SECS: "60"
     ports:
       - "3311:3310"
@@ -40,6 +38,5 @@ services:
       - ./test.sh:/test.sh:ro,Z
 
 volumes:
-  s3_data:
-  clamav_db:
+  exavdb_data:
   exav_db:

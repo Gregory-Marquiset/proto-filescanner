@@ -1,0 +1,40 @@
+# Le builder : toutes les 4 h, écrit dans le PVC partagé avec nginx.
+# Au premier déploiement, lancer un passage à la main (voir README).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: exavdb-builder
+spec:
+  schedule: "17 */4 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # PVC en ReadWriteOnce : le builder doit tourner sur le même nœud que nginx
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels: { app: exavdb }
+                  topologyKey: kubernetes.io/hostname
+          containers:
+            - name: builder
+              image: localhost/exav-builder:dev
+              imagePullPolicy: Never       # image chargée à la main dans kind
+              resources:
+                requests: { cpu: "1", memory: 3Gi }
+                limits: { memory: 5Gi }
+              volumeMounts:
+                - { name: data, mountPath: /srv }
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: exavdb-data

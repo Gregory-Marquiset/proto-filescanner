@@ -1,0 +1,83 @@
+# nginx sert la base en lecture seule depuis le PVC partagé avec le builder.
+# Aucun droit Kubernetes, aucune écriture : si nginx redémarre, la base est
+# toujours sur le PVC.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: exavdb-data
+spec:
+  accessModes: [ReadWriteOnce]   # un seul nœud : le builder est placé à côté de nginx
+  resources:
+    requests:
+      storage: 2Gi               # ~110 Mo de signatures + ~320 Mo de base + la copie temporaire
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: exavdb-nginx
+data:
+  default.conf: |
+    server {
+        listen 8080;
+        root /srv/exavdb;
+
+        location = /healthz {
+            access_log off;
+            return 200 "ok\n";
+        }
+
+        location ~ /\. {
+            deny all;
+        }
+
+        location / {
+            limit_except GET HEAD {
+                deny all;
+            }
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exavdb
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate               # RWO : l'ancien pod libère le volume avant le nouveau
+  selector:
+    matchLabels: { app: exavdb }
+  template:
+    metadata:
+      labels: { app: exavdb }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nginx
+          image: docker.io/nginxinc/nginx-unprivileged:stable
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+          volumeMounts:
+            - { name: data, mountPath: /srv, readOnly: true }
+            - { name: conf, mountPath: /etc/nginx/conf.d }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: exavdb-data
+            readOnly: true
+        - name: conf
+          configMap: { name: exavdb-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exavdb
+spec:
+  selector: { app: exavdb }
+  ports:
+    - port: 8080
+      targetPort: 8080

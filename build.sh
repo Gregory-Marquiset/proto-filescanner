@@ -1,51 +1,49 @@
 #!/bin/sh
+# Le builder écrit dans le volume partagé, nginx le lit en lecture seule.
+#   $DATA_DIR/clamav  : signatures ClamAV (gardées d'un passage à l'autre)
+#   $DATA_DIR/exavdb  : la base compilée, servie par nginx
+# 1. freshclam : ne télécharge que les diffs (les signatures sont sur le volume)
+# 2. rien de nouveau et base déjà publiée : on s'arrête
+# 3. sinon : exav --build-db dans un fichier caché, puis renommage atomique
 set -eu
 
-: "${S3_ENDPOINT:?S3_ENDPOINT manquant}"
-: "${S3_BUCKET:?S3_BUCKET manquant}"
 : "${EXAV_VERSION:?EXAV_VERSION manquant}"
 
-DB_DIR="${DB_DIR:-/var/lib/clamav}"
+DATA_DIR="${DATA_DIR:-/srv}"
+DB_DIR="$DATA_DIR/clamav"
+PUBLISH_DIR="$DATA_DIR/exavdb"
 KEY="exav-v${EXAV_VERSION}.exavdb"
-OUT="/tmp/${KEY}"
+TMP="$PUBLISH_DIR/.${KEY}.tmp"
 
-aws configure set default.s3.addressing_style path
+mkdir -p "$DB_DIR" "$PUBLISH_DIR"
+chown clamav:clamav "$DB_DIR"
+chmod 755 "$PUBLISH_DIR"
+rm -f "$TMP"   # reste d'un passage interrompu
 
 state() {
   cat "$DB_DIR"/*.cvd "$DB_DIR"/*.cld 2>/dev/null | sha256sum | cut -d' ' -f1
 }
 
-published() {
-  aws --endpoint-url "$S3_ENDPOINT" s3api head-object \
-    --bucket "$S3_BUCKET" --key "$KEY" >/dev/null 2>&1
-}
-
-if ! aws --endpoint-url "$S3_ENDPOINT" s3api head-bucket --bucket "$S3_BUCKET" >/dev/null 2>&1; then
-  echo "==> Création du bucket ${S3_BUCKET}"
-  aws --endpoint-url "$S3_ENDPOINT" s3 mb "s3://${S3_BUCKET}"
-fi
-
 echo "==> freshclam"
 before=$(state)
 rc=0
 freshclam --datadir="$DB_DIR" --stdout || rc=$?
-if [ "$rc" -gt 1 ]; then
+if [ "$rc" -gt 1 ]; then   # 0 = mis à jour, 1 = déjà à jour
   echo "freshclam a échoué (code $rc)" >&2
   exit "$rc"
 fi
 after=$(state)
 
-if [ "$before" = "$after" ] && published; then
+if [ "$before" = "$after" ] && [ -f "$PUBLISH_DIR/$KEY" ]; then
   echo "==> Signatures inchangées et ${KEY} déjà publié : rien à faire."
   exit 0
 fi
 
-echo "==> Compilation de ${KEY} (exav $(exav --version 2>/dev/null || echo "$EXAV_VERSION"))"
-exav -d "$DB_DIR" --build-db "$OUT"
-ls -lh "$OUT"
+echo "==> Compilation de ${KEY} ($(exav --version 2>/dev/null || echo "exav $EXAV_VERSION"))"
+exav -d "$DB_DIR" --build-db "$TMP"
+chmod 644 "$TMP"
 
-echo "==> Publication sur s3://${S3_BUCKET}/${KEY}"
-aws --endpoint-url "$S3_ENDPOINT" s3 cp "$OUT" "s3://${S3_BUCKET}/${KEY}"
-rm -f "$OUT"
-
-echo "==> OK : ${S3_ENDPOINT}/${S3_BUCKET}/${KEY}"
+# mv sur le même disque = atomique : nginx ne sert jamais un fichier à moitié écrit
+mv -f "$TMP" "$PUBLISH_DIR/$KEY"
+ls -lh "$PUBLISH_DIR/$KEY"
+echo "==> OK : ${KEY} publié"

@@ -1,0 +1,42 @@
+# Le daemon exav (en prod : déjà déployé par filescanner, seul son dbUrl change).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exav
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: exav }
+  template:
+    metadata:
+      labels: { app: exav }
+    spec:
+      containers:
+        - name: exav
+          image: ghcr.io/sylvinus/exav:0.0.3
+          env:
+            - { name: EXAV_LISTEN, value: "clamd://0.0.0.0:3310" }
+            - { name: EXAV_DB_URL, value: "http://exavdb:8080/exav-v0.0.3.exavdb" }
+            - { name: EXAV_UPDATE_INTERVAL_SECS, value: "60" }
+          ports:
+            - containerPort: 3310
+          startupProbe:
+            exec: { command: ["/exav", "--ping"] }
+            periodSeconds: 10
+            failureThreshold: 90
+          volumeMounts:
+            - { name: db, mountPath: /var/lib/exav }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: db, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exav
+spec:
+  selector: { app: exav }
+  ports:
+    - port: 3310
+      targetPort: 3310
